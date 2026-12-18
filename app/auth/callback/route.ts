@@ -1,29 +1,19 @@
 import { NextResponse } from "next/server";
-import { createServerSupabaseClient } from "@/lib/supabase-server";
-import {
-  SESSION_STARTED_COOKIE,
-  getSessionMarkerCookieOptions,
-} from "@/lib/session";
+import { createClient } from "@/lib/supabase/server";
 
 export async function GET(request: Request) {
   const { searchParams, origin } = new URL(request.url);
   const code = searchParams.get("code");
   const next = searchParams.get("next") ?? "/";
+  const safeNext = next.startsWith("/") && !next.startsWith("//") ? next : "/";
 
   if (code) {
-    const supabase = await createServerSupabaseClient();
+    const supabase = await createClient();
     const { error } = await supabase.auth.exchangeCodeForSession(code);
     if (!error) {
-      const response = NextResponse.redirect(`${origin}${next}`);
-      response.cookies.set(
-        SESSION_STARTED_COOKIE,
-        String(Date.now()),
-        getSessionMarkerCookieOptions()
-      );
-      return response;
+      return NextResponse.redirect(`${origin}${safeNext}`);
     }
   }
 
-  // Return the user to an error page or back to login
   return NextResponse.redirect(`${origin}/login?error=auth_callback_failed`);
 }

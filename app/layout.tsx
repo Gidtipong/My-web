@@ -1,55 +1,42 @@
-import type { Metadata, Viewport } from "next";
-import { Noto_Sans_Thai, Plus_Jakarta_Sans } from "next/font/google";
-import { ThemeProvider } from "@/components/providers/theme-provider";
-import { AppShell } from "@/components/shell/app-shell";
+import type { Metadata } from "next";
+import { Noto_Sans_Thai, Plus_Jakarta_Sans, Prompt } from "next/font/google";
 import "./globals.css";
+
+const plusJakartaSans = Plus_Jakarta_Sans({
+  subsets: ["latin"],
+  weight: ["300", "400", "500", "600", "700"],
+  variable: "--font-plus-jakarta",
+});
 
 const notoSansThai = Noto_Sans_Thai({
   subsets: ["thai", "latin"],
-  weight: ["400", "500", "600", "700"],
-  variable: "--font-thai",
-  display: "swap",
+  weight: ["300", "400", "500", "600", "700"],
+  variable: "--font-noto-sans-thai",
 });
 
-const plusJakarta = Plus_Jakarta_Sans({
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
-  variable: "--font-jakarta",
-  display: "swap",
+const prompt = Prompt({
+  subsets: ["thai", "latin"],
+  weight: ["300", "400", "500", "600", "700"],
+  variable: "--font-prompt",
 });
 
 export const metadata: Metadata = {
-  title: "NetTask — Network Engineer Task & Knowledge Management System",
-  description:
-    "Production-grade mobile-first task tracker, device inventory, and troubleshooting knowledge base for network operations.",
-  icons: {
-    icon: "/favicon.ico",
-  },
-};
-
-export const viewport: Viewport = {
-  themeColor: "#09090b",
-  width: "device-width",
-  initialScale: 1,
-  maximumScale: 1,
+  title: "Daily Notes — สมุดจดงานและปฏิทินประจำวัน",
+  description: "เว็บสำหรับจดและติดตามงานประจำวันแยกตามวันที่และผู้ใช้งาน",
 };
 
 export default function RootLayout({
   children,
-}: {
+}: Readonly<{
   children: React.ReactNode;
-}) {
+}>) {
   return (
-    <html lang="th" className={`${notoSansThai.variable} ${plusJakarta.variable}`} suppressHydrationWarning>
-      <body className="min-h-screen bg-background text-foreground font-sans antialiased text-base leading-relaxed">
-        <ThemeProvider
-          attribute="class"
-          defaultTheme="light"
-          enableSystem={true}
-          disableTransitionOnChange
-        >
-          <AppShell>{children}</AppShell>
-        </ThemeProvider>
+    <html
+      lang="th"
+      className={`${plusJakartaSans.variable} ${notoSansThai.variable} ${prompt.variable}`}
+    >
+      <body className="min-h-screen bg-[#dde4f0] text-[#2b3648] antialiased selection:bg-indigo-500/20 selection:text-indigo-950">
+        {children}
       </body>
     </html>
   );
