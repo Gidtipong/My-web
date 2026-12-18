@@ -6,39 +6,34 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Loader2,
   Pencil,
   Plus,
   Trash2,
   X,
 } from "lucide-react";
-
-export type NoteColor = "indigo" | "rose" | "amber" | "emerald" | "sky";
-
-export interface LocalNoteItem {
-  id: string;
-  date: string; // YYYY-MM-DD
-  title: string;
-  detail: string;
-  completed: boolean;
-  color?: NoteColor;
-}
+import {
+  NOTE_COLORS,
+  type DailyNote,
+  type NoteColor,
+} from "@/lib/notes/types";
 
 interface CalendarViewProps {
-  notes: LocalNoteItem[];
+  notes: DailyNote[];
   onAddNote: (
     date: string,
     title: string,
     detail: string,
     color: NoteColor
-  ) => void;
+  ) => Promise<boolean>;
   onUpdateNote: (
-    id: string,
+    id: number,
     title: string,
     detail: string,
     color: NoteColor
-  ) => void;
-  onToggleNote: (id: string) => void;
-  onDeleteNote: (id: string) => void;
+  ) => Promise<boolean>;
+  onToggleNote: (id: number) => Promise<void>;
+  onDeleteNote: (id: number) => Promise<void>;
 }
 
 const THAI_MONTHS = [
@@ -108,8 +103,6 @@ const COLOR_STYLES: Record<
   },
 };
 
-const COLOR_OPTIONS: NoteColor[] = ["indigo", "rose", "amber", "emerald", "sky"];
-
 export function formatDateKey(date: Date): string {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, "0");
@@ -149,36 +142,37 @@ export function CalendarView({
   const [titleInput, setTitleInput] = useState("");
   const [detailInput, setDetailInput] = useState("");
   const [colorInput, setColorInput] = useState<NoteColor>("indigo");
+  const [isAdding, setIsAdding] = useState(false);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
 
   // Edit form state
-  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<number | null>(null);
   const [editTitle, setEditTitle] = useState("");
   const [editDetail, setEditDetail] = useState("");
   const [editColor, setEditColor] = useState<NoteColor>("indigo");
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
 
   // Group notes by date for O(1) cell rendering
   const notesByDate = useMemo(() => {
-    const map = new Map<string, LocalNoteItem[]>();
+    const map = new Map<string, DailyNote[]>();
     for (const note of notes) {
-      const list = map.get(note.date);
+      const list = map.get(note.note_date);
       if (list) {
         list.push(note);
       } else {
-        map.set(note.date, [note]);
+        map.set(note.note_date, [note]);
       }
     }
     return map;
   }, [notes]);
 
-  // Count notes in currently displayed month
   const currentMonthPrefix = useMemo(() => {
     const m = String(viewMonth + 1).padStart(2, "0");
     return `${viewYear}-${m}-`;
   }, [viewYear, viewMonth]);
 
   const monthNotesCount = useMemo(
-    () => notes.filter((n) => n.date.startsWith(currentMonthPrefix)).length,
+    () => notes.filter((n) => n.note_date.startsWith(currentMonthPrefix)).length,
     [notes, currentMonthPrefix]
   );
 
@@ -239,7 +233,6 @@ export function CalendarView({
     [activeModalDate, notesByDate]
   );
 
-  // Focus input when day modal opens & handle Esc to close modal
   useEffect(() => {
     if (!activeModalDate) return;
 
@@ -303,32 +296,57 @@ export function CalendarView({
     setEditingId(null);
   };
 
-  const handleAddSubmit = (e: React.FormEvent) => {
+  const handleAddSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeModalDate) return;
+    if (!activeModalDate || isAdding) return;
     const trimmedTitle = titleInput.trim();
     if (!trimmedTitle) return;
 
-    onAddNote(activeModalDate, trimmedTitle, detailInput.trim(), colorInput);
-    setTitleInput("");
-    setDetailInput("");
-    titleInputRef.current?.focus();
+    setIsAdding(true);
+    try {
+      const ok = await onAddNote(
+        activeModalDate,
+        trimmedTitle,
+        detailInput.trim(),
+        colorInput
+      );
+      if (ok) {
+        setTitleInput("");
+        setDetailInput("");
+        titleInputRef.current?.focus();
+      }
+    } finally {
+      setIsAdding(false);
+    }
   };
 
-  const startEdit = (item: LocalNoteItem) => {
+  const startEdit = (item: DailyNote) => {
     setEditingId(item.id);
     setEditTitle(item.title);
     setEditDetail(item.detail);
     setEditColor(item.color ?? "indigo");
   };
 
-  const handleSaveEdit = (e: React.FormEvent) => {
+  const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingId) return;
+    if (editingId === null || isSavingEdit) return;
     const trimmed = editTitle.trim();
     if (!trimmed) return;
-    onUpdateNote(editingId, trimmed, editDetail.trim(), editColor);
-    setEditingId(null);
+
+    setIsSavingEdit(true);
+    try {
+      const ok = await onUpdateNote(
+        editingId,
+        trimmed,
+        editDetail.trim(),
+        editColor
+      );
+      if (ok) {
+        setEditingId(null);
+      }
+    } finally {
+      setIsSavingEdit(false);
+    }
   };
 
   return (
@@ -501,7 +519,7 @@ export function CalendarView({
         })}
       </div>
 
-      {/* Day Notes Entry Modal (opens when clicking any day cell) */}
+      {/* Day Notes Entry Modal */}
       {activeModalDate ? (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-xs"
@@ -543,7 +561,7 @@ export function CalendarView({
               </button>
             </div>
 
-            {/* Modal Body (Scrollable) */}
+            {/* Modal Body */}
             <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
               {/* Quick Add Form */}
               <form
@@ -561,25 +579,30 @@ export function CalendarView({
                   ref={titleInputRef}
                   id="new-note-title"
                   type="text"
+                  maxLength={200}
                   value={titleInput}
                   onChange={(e) => setTitleInput(e.target.value)}
+                  disabled={isAdding}
                   placeholder="พิมพ์ชื่องานหรือโน็ต เช่น ประชุม 10:00, ส่งงาน..."
-                  className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-800 placeholder-slate-400 transition outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20"
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-800 placeholder-slate-400 transition outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20 disabled:opacity-60"
                 />
 
                 <textarea
                   rows={2}
+                  maxLength={2000}
                   value={detailInput}
                   onChange={(e) => setDetailInput(e.target.value)}
+                  disabled={isAdding}
                   placeholder="รายละเอียดเพิ่มเติม (ไม่บังคับ)"
-                  className="w-full resize-none rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs text-slate-700 placeholder-slate-400 transition outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20"
+                  className="w-full resize-none rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs text-slate-700 placeholder-slate-400 transition outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20 disabled:opacity-60"
                 />
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                  {/* Color tag selector */}
                   <div className="flex items-center gap-1.5">
-                    <span className="mr-1 text-[11px] text-slate-500">สีป้าย:</span>
-                    {COLOR_OPTIONS.map((c) => {
+                    <span className="mr-1 text-[11px] text-slate-500">
+                      สีป้าย:
+                    </span>
+                    {NOTE_COLORS.map((c) => {
                       const info = COLOR_STYLES[c];
                       const active = colorInput === c;
                       return (
@@ -601,16 +624,25 @@ export function CalendarView({
 
                   <button
                     type="submit"
-                    disabled={!titleInput.trim()}
+                    disabled={!titleInput.trim() || isAdding}
                     className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-medium text-white shadow-xs transition hover:bg-indigo-700 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
                   >
-                    <Plus className="h-4 w-4" />
-                    <span>บันทึกโน็ต</span>
+                    {isAdding ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        <span>กำลังบันทึก...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Plus className="h-4 w-4" />
+                        <span>บันทึกโน็ต</span>
+                      </>
+                    )}
                   </button>
                 </div>
               </form>
 
-              {/* Notes List for This Date */}
+              {/* Notes List */}
               <div className="space-y-2.5">
                 <h3 className="text-xs font-semibold tracking-wider text-slate-400 uppercase">
                   รายการที่จดไว้ในวันนี้
@@ -622,7 +654,7 @@ export function CalendarView({
                       ยังไม่มีโน็ตในวันนี้
                     </p>
                     <p className="mt-1 text-xs text-slate-400">
-                      กรอกข้อมูลด้านบนแล้วกด &ldquo;บันทึกโน็ต&rdquo; ข้อความจะแสดงใต้ช่องวันที่ทันที
+                      กรอกข้อมูลด้านบนแล้วกด &ldquo;บันทึกโน็ต&rdquo; ข้อมูลจะบันทึกลงฐานข้อมูลและแสดงใต้ช่องวันที่ทันที
                     </p>
                   </div>
                 ) : (
@@ -639,21 +671,25 @@ export function CalendarView({
                         >
                           <input
                             type="text"
+                            maxLength={200}
                             value={editTitle}
                             onChange={(e) => setEditTitle(e.target.value)}
+                            disabled={isSavingEdit}
                             autoFocus
-                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 outline-none focus:border-indigo-400"
+                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 outline-none focus:border-indigo-400 disabled:opacity-60"
                           />
                           <textarea
                             rows={2}
+                            maxLength={2000}
                             value={editDetail}
                             onChange={(e) => setEditDetail(e.target.value)}
+                            disabled={isSavingEdit}
                             placeholder="รายละเอียดเพิ่มเติม"
-                            className="w-full resize-none rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-700 outline-none focus:border-indigo-400"
+                            className="w-full resize-none rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-700 outline-none focus:border-indigo-400 disabled:opacity-60"
                           />
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-1.5">
-                              {COLOR_OPTIONS.map((c) => (
+                              {NOTE_COLORS.map((c) => (
                                 <button
                                   key={c}
                                   type="button"
@@ -670,15 +706,20 @@ export function CalendarView({
                               <button
                                 type="button"
                                 onClick={() => setEditingId(null)}
+                                disabled={isSavingEdit}
                                 className="cursor-pointer rounded-lg px-3 py-1.5 text-xs text-slate-500 hover:bg-slate-100"
                               >
                                 ยกเลิก
                               </button>
                               <button
                                 type="submit"
-                                className="cursor-pointer rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700"
+                                disabled={!editTitle.trim() || isSavingEdit}
+                                className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
                               >
-                                บันทึก
+                                {isSavingEdit ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : null}
+                                <span>บันทึก</span>
                               </button>
                             </div>
                           </div>

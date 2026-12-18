@@ -13,11 +13,13 @@ import {
 } from "lucide-react";
 import { logoutAction } from "@/app/auth/actions";
 import {
-  CalendarView,
-  formatDateKey,
-  type LocalNoteItem,
-  type NoteColor,
-} from "./CalendarView";
+  createDailyNoteAction,
+  deleteDailyNoteAction,
+  toggleDailyNoteAction,
+  updateDailyNoteAction,
+} from "@/app/notes/actions";
+import type { DailyNote, NoteColor } from "@/lib/notes/types";
+import { CalendarView, formatDateKey } from "./CalendarView";
 import { SettingsView } from "./SettingsView";
 
 type PageKey = "home" | "calendar" | "settings";
@@ -25,6 +27,7 @@ type PageKey = "home" | "calendar" | "settings";
 interface WorkspaceShellProps {
   userEmail: string;
   userId: string;
+  initialNotes: DailyNote[];
 }
 
 const PAGE_LABELS: Record<PageKey, string> = {
@@ -33,46 +36,21 @@ const PAGE_LABELS: Record<PageKey, string> = {
   settings: "ตั้งค่า",
 };
 
-export function WorkspaceShell({ userEmail, userId }: WorkspaceShellProps) {
+export function WorkspaceShell({
+  userEmail,
+  userId,
+  initialNotes,
+}: WorkspaceShellProps) {
   const [activePage, setActivePage] = useState<PageKey>("home");
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  const storageKey = `daily_notes_local_${userId}`;
-  const [notes, setNotes] = useState<LocalNoteItem[]>([]);
-  const [hasLoadedStorage, setHasLoadedStorage] = useState(false);
-
-  // Load per-user local notes after mount (safe against SSR hydration mismatch)
-  useEffect(() => {
-    try {
-      const raw = window.localStorage.getItem(storageKey);
-      if (raw) {
-        const parsed = JSON.parse(raw) as LocalNoteItem[];
-        if (Array.isArray(parsed)) {
-          setNotes(parsed);
-        }
-      }
-    } catch {
-      // Ignore storage errors
-    } finally {
-      setHasLoadedStorage(true);
-    }
-  }, [storageKey]);
-
-  // Persist changes locally per user until Supabase DB step is added
-  useEffect(() => {
-    if (!hasLoadedStorage) return;
-    try {
-      window.localStorage.setItem(storageKey, JSON.stringify(notes));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [notes, hasLoadedStorage, storageKey]);
+  const [notes, setNotes] = useState<DailyNote[]>(initialNotes);
 
   const todayKey = useMemo(() => formatDateKey(new Date()), []);
   const todayNotesCount = useMemo(
-    () => notes.filter((n) => n.date === todayKey).length,
+    () => notes.filter((n) => n.note_date === todayKey).length,
     [notes, todayKey]
   );
   const completedCount = useMemo(
@@ -139,48 +117,100 @@ export function WorkspaceShell({ userEmail, userId }: WorkspaceShellProps) {
     closeSidebar();
   };
 
-  const handleAddNote = (
-    date: string,
+  const handleAddNote = async (
+    noteDate: string,
     title: string,
     detail: string,
     color: NoteColor
-  ) => {
-    const newItem: LocalNoteItem = {
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      date,
+  ): Promise<boolean> => {
+    const result = await createDailyNoteAction({
+      note_date: noteDate,
       title,
       detail,
-      completed: false,
       color,
-    };
-    setNotes((prev) => [...prev, newItem]);
-    showToast(`เพิ่มโน็ต "${title}" เรียบร้อย`);
+    });
+
+    if (result.error || !result.note) {
+      showToast(result.error ?? "เกิดข้อผิดพลาดในการบันทึกโน็ต");
+      return false;
+    }
+
+    setNotes((prev) => [...prev, result.note]);
+    showToast(`บันทึกโน็ต "${result.note.title}" เรียบร้อย`);
+    return true;
   };
 
-  const handleUpdateNote = (
-    id: string,
+  const handleUpdateNote = async (
+    id: number,
     title: string,
     detail: string,
     color: NoteColor
-  ) => {
+  ): Promise<boolean> => {
+    const result = await updateDailyNoteAction({
+      id,
+      title,
+      detail,
+      color,
+    });
+
+    if (result.error || !result.note) {
+      showToast(result.error ?? "เกิดข้อผิดพลาดในการแก้ไขโน็ต");
+      return false;
+    }
+
     setNotes((prev) =>
-      prev.map((item) =>
-        item.id === id ? { ...item, title, detail, color } : item
-      )
+      prev.map((item) => (item.id === id ? result.note : item))
     );
     showToast("อัปเดตโน็ตเรียบร้อย");
+    return true;
   };
 
-  const handleToggleNote = (id: string) => {
+  const handleToggleNote = async (id: number): Promise<void> => {
+    const target = notes.find((item) => item.id === id);
+    if (!target) return;
+    const nextCompleted = !target.completed;
+
+    // Optimistic update
     setNotes((prev) =>
       prev.map((item) =>
-        item.id === id ? { ...item, completed: !item.completed } : item
+        item.id === id ? { ...item, completed: nextCompleted } : item
       )
+    );
+
+    const result = await toggleDailyNoteAction({
+      id,
+      completed: nextCompleted,
+    });
+
+    if (result.error || !result.note) {
+      // Revert on failure
+      setNotes((prev) =>
+        prev.map((item) =>
+          item.id === id ? { ...item, completed: target.completed } : item
+        )
+      );
+      showToast(result.error ?? "ไม่สามารถอัปเดตสถานะงานได้");
+      return;
+    }
+
+    setNotes((prev) =>
+      prev.map((item) => (item.id === id ? result.note : item))
     );
   };
 
-  const handleDeleteNote = (id: string) => {
+  const handleDeleteNote = async (id: number): Promise<void> => {
+    const previous = notes;
+
+    // Optimistic delete
     setNotes((prev) => prev.filter((item) => item.id !== id));
+
+    const result = await deleteDailyNoteAction({ id });
+    if (result.error) {
+      setNotes(previous);
+      showToast(result.error);
+      return;
+    }
+
     showToast("ลบรายการเรียบร้อย");
   };
 
@@ -277,7 +307,6 @@ export function WorkspaceShell({ userEmail, userId }: WorkspaceShellProps) {
             </button>
           </div>
 
-          {/* Navigation Items: หน้าแรก, ตารางปฏิทิน, ตั้งค่า */}
           <nav className="space-y-1.5">
             <button
               type="button"
@@ -322,7 +351,7 @@ export function WorkspaceShell({ userEmail, userId }: WorkspaceShellProps) {
           </nav>
         </div>
 
-        {/* Sidebar Footer with real logged-in user + Logout */}
+        {/* Sidebar Footer */}
         <div className="border-t border-slate-100 bg-slate-50/60 p-4 sm:p-5">
           <div className="flex items-center gap-3 rounded-xl p-2">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-indigo-100 font-semibold text-indigo-700">
@@ -348,7 +377,7 @@ export function WorkspaceShell({ userEmail, userId }: WorkspaceShellProps) {
         </div>
       </aside>
 
-      {/* Main Content: Full-screen bleed for Calendar, centered max-w-6xl for Home & Settings */}
+      {/* Main Content */}
       {activePage === "calendar" ? (
         <main className="pt-16">
           <CalendarView
@@ -370,7 +399,7 @@ export function WorkspaceShell({ userEmail, userId }: WorkspaceShellProps) {
 
                 <div className="relative z-10 max-w-2xl">
                   <span className="mb-4 inline-flex items-center gap-2 rounded-full bg-white/15 px-3 py-1 text-xs font-medium text-indigo-100 backdrop-blur-sm">
-                    ✨ ยินดีต้อนรับสู่พื้นที่งานของคุณ
+                    ✨ ซิงค์ข้อมูลกับฐานข้อมูล Supabase เรียบร้อย
                   </span>
                   <h1 className="mb-3 text-2xl leading-snug font-bold sm:text-4xl">
                     วางแผนงานและจดโน็ตประจำวัน
@@ -383,7 +412,7 @@ export function WorkspaceShell({ userEmail, userId }: WorkspaceShellProps) {
                     </strong>{" "}
                     หรือ{" "}
                     <strong className="font-medium text-white">ตั้งค่า</strong>{" "}
-                    และคลิกเลือกวันที่เพื่อดูว่าวันนี้คุณมีงานอะไรบ้าง
+                    ข้อมูลทั้งหมดบันทึกขึ้นฐานข้อมูลแยกเฉพาะบัญชีของคุณ
                   </p>
                   <div className="flex flex-wrap gap-3">
                     <button
@@ -449,7 +478,7 @@ export function WorkspaceShell({ userEmail, userId }: WorkspaceShellProps) {
                     <span className="font-semibold text-emerald-600">
                       {completedCount}
                     </span>{" "}
-                    จากทั้งหมด {notes.length} รายการ ช่วยให้ติดตามงานที่ค้างอยู่ได้ง่ายขึ้น
+                    จากทั้งหมด {notes.length} รายการ บันทึกซิงค์บนคลาวด์อัตโนมัติ
                   </p>
                 </article>
 
@@ -461,14 +490,14 @@ export function WorkspaceShell({ userEmail, userId }: WorkspaceShellProps) {
                     <ShieldCheck className="h-6 w-6" strokeWidth={1.8} />
                   </div>
                   <h3 className="mb-2 text-base font-semibold text-slate-900">
-                    ข้อมูลแยกเฉพาะบุคคล
+                    ข้อมูลแยกเฉพาะบุคคล (RLS)
                   </h3>
                   <p className="text-sm leading-relaxed text-slate-600">
                     เข้าสู่ระบบผ่านอีเมล{" "}
                     <span className="font-medium text-slate-800">
                       {userEmail}
                     </span>{" "}
-                    พร้อมตั้งค่าความปลอดภัยและออกจากระบบได้จากเมนูตั้งค่า
+                    เห็นและแก้ไขได้เฉพาะโน็ตของบัญชีนี้เท่านั้น
                   </p>
                 </article>
               </section>
